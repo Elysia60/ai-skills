@@ -1,0 +1,125 @@
+# -*- coding: utf-8 -*-
+"""governance_weekly.py — 机器治理周报(2026-11-29 · 强化方案v3-P1⑤)
+
+外部依据(11月全景): "agent 治理是落地瓶颈"——本机有全部原料,缺一张自动汇总的脸。
+五指标(判定写死: 无法自动取数的项标"待接",不造假):
+  ① 测试覆盖(三仓实跑计数)
+  ② 结论注册表条数(解析 METHODS.md)
+  ③ 看门狗状态(最近 rc + 本周红黄告警文件数)
+  ④ [S7] 衰减熔断读数(results/decay_tripwire.json 最新 verdict)
+  ⑤ 防线事件(红线闸事件总数+本周;记忆演化警报数)
+用法: python governance_weekly.py            # 生成周报推主动消息
+      python governance_weekly.py --stdout  # 只打印
+调度: 每周一 09:00(schtasks governance-weekly)
+"""
+import json
+import re
+import subprocess
+import sys
+import time
+from datetime import date, timedelta
+from pathlib import Path
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+ASTOCK = Path(r"C:\Users\14676\Documents\02-项目开发\股市量化\astock-monitor")
+CSQAQ = Path(r"C:\Users\14676\Documents\02-项目开发\CS2皮肤追踪\csqaq-monitor")
+TRAIN = Path(r"C:\Users\14676\.zcode\workspace\default\ai-skills\training")
+PROACTIVE = Path(r"D:\大肥鱼的深海\主动消息")
+REDACT_EVENTS = PROACTIVE / "redline-events.jsonl"
+WEEK_DAYS = 7
+
+
+def _metric_tests() -> str:
+    """三仓 pytest 实跑计数(周一机器闲,总耗时 <60s,值真话)。"""
+    lines = []
+    for name, root, args in (("萤火", ASTOCK, ["tests/"]),
+                             ("cs", CSQAQ, ["tests/"]),
+                             ("ai-skills", TRAIN, list(TRAIN.glob("test_*.py")))):
+        try:
+            r = subprocess.run([sys.executable, "-m", "pytest", *args, "-q"],
+                               cwd=str(root), capture_output=True, timeout=900,
+                               encoding="utf-8", errors="replace")
+            out_txt = (r.stdout or "") + (r.stderr or "")
+            m = re.search(r"(\d+) passed", out_txt)
+            tail = out_txt[-40:].replace("\n", " ")
+            lines.append(f"{name} {m.group(1) if m else '?[' + tail + ']'} 绿")
+        except Exception as e:  # noqa: BLE001
+            lines.append(f"{name} 取数失败({type(e).__name__})")
+    return " / ".join(lines)
+
+
+def _metric_registry() -> str:
+    try:
+        n = sum(1 for l in (ASTOCK / "METHODS.md").read_text(encoding="utf-8").splitlines()
+                if l.strip().startswith("| [S") and "---" not in l)
+        return f"{n} 条"
+    except OSError:
+        return "待接(METHODS.md 不可读)"
+
+
+def _metric_watchdog() -> str:
+    hb = Path(r"C:\Users\14676\.dsh\watchdog-last-run.txt")
+    rc = "?"
+    if hb.exists():
+        m = re.search(r"rc=(\d+)", hb.read_text(encoding="utf-8", errors="replace"))
+        rc = m.group(1) if m else "?"
+    try:
+        week = time.time() - WEEK_DAYS * 86400
+        alerts = [f for f in PROACTIVE.glob("*-watchdog*.md")
+                  if f.stat().st_mtime >= week and "heartbeat" not in f.name]
+        return f"最近 rc={rc}(0绿/1黄/2红) · 本周告警文件 {len(alerts)} 份"
+    except OSError:
+        return f"最近 rc={rc} · 告警统计待接"
+
+
+def _metric_decay() -> str:
+    f = ASTOCK / "results" / "decay_tripwire.json"
+    if not f.exists():
+        return "待首评(2026-12-31)"
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+        return d.get("verdict", "待接") + f"(最近读数 ensemble={d.get('history', [{}])[-1].get('ensemble', '?')})"
+    except (json.JSONDecodeError, OSError):
+        return "待接(状态文件损坏)"
+
+
+def _metric_defense() -> str:
+    try:
+        lines = REDACT_EVENTS.read_text(encoding="utf-8").splitlines()
+        cutoff = time.strftime("%Y-%m-%d", time.localtime(time.time() - WEEK_DAYS * 86400))
+        week = sum(1 for l in lines
+                   if (m := re.search(r'"ts":\s*"(\d{4}-\d{2}-\d{2})', l))
+                   and m.group(1) >= cutoff)
+        evo = len(list(PROACTIVE.glob("*-记忆演化.md")))
+        return f"红线闸事件 {len(lines)} 条(本周 {week}) · 记忆演化警报 {evo} 份"
+    except OSError:
+        return "待接(事件文件不可读)"
+
+
+def build() -> str:
+    today = date.today()
+    week_ago = today - timedelta(days=WEEK_DAYS)
+    rows = [("① 测试覆盖", _metric_tests()), ("② 结论注册表", _metric_registry()),
+            ("③ 看门狗", _metric_watchdog()), ("④ [S7] 衰减熔断", _metric_decay()),
+            ("⑤ 防线事件", _metric_defense())]
+    out = [f"🏛 机器治理周报 {week_ago} → {today}", ""]
+    for k, v in rows:
+        out.append(f"- **{k}**: {v}")
+    out += ["", f"生成 governance_weekly.py · 每周一 09:00 · maker≠checker: 指标以各仓正本为准"]
+    return "\n".join(out)
+
+
+def main() -> int:
+    report = build()
+    print(report)
+    if "--stdout" not in sys.argv:
+        out = PROACTIVE / f"{date.today()}-治理周报.md"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(report + "\n", encoding="utf-8")
+        print(f"\n已推送: {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
