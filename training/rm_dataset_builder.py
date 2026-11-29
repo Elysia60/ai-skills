@@ -76,6 +76,8 @@ def build_astock() -> dict:
                                 "trend": comp.get("trend"), "momentum": comp.get("momentum"),
                                 "sentiment": comp.get("sentiment"), "breadth": comp.get("breadth"),
                                 "greed": comp.get("greed"), "streak_up": comp.get("streak_up"),
+                                "has_momentum": 0 if comp.get("momentum") is None else 1,
+                                "has_breadth": 0 if comp.get("breadth") is None else 1,
                                 "missing_cnt": len(dq.get("missing", []) or [])},
                    "label": lab, "fwd_ret": round(fwd_ret, 4),
                    "rule_correct": correct}
@@ -94,16 +96,27 @@ def build_csqaq() -> dict:
         "SELECT date, kind, label, score, fwd14_net, mfe14, mae14, correct "
         "FROM forecast_log WHERE fwd14_ret IS NOT NULL").fetchall()
     src.close()
+    # v2（2026-11-29 · DSH 审计修正）：
+    # ① mfe14/mae14 移出 features——它们是前向 14 日极值（事后量），进特征=目标泄漏
+    #    （涨/平类 100% 可分）；降级为 eval_meta 只作离线评估。
+    # ② (date) 重复 36 行 → 按日期去重保首条。
+    seen_date = set()
+    dedup_rows = []
+    for r in rows:
+        if r[0] in seen_date:
+            continue
+        seen_date.add(r[0])
+        dedup_rows.append(r)
     out_path = OUT_DIR / "rm_dataset_csqaq.jsonl"
     counts = {"涨": 0, "平": 0, "跌": 0}
     n = 0
     with io.open(out_path, "w", encoding="utf-8") as f:
-        for date, kind, label, score, fwd14_net, mfe14, mae14, correct in rows:
+        for date, kind, label, score, fwd14_net, mfe14, mae14, correct in dedup_rows:
             lab = label3(fwd14_net, CSQAQ_COST_NET)
             counts[lab] += 1
             rec = {"source": "csqaq", "date": date, "window": 14,
-                   "features": {"kind": kind, "bucket": label, "score": score,
-                                "mfe14": mfe14, "mae14": mae14},
+                   "features": {"kind": kind, "bucket": label, "score": score},
+                   "eval_meta": {"mfe14": mfe14, "mae14": mae14},
                    "label": lab, "fwd14_net": round(fwd14_net, 4), "rule_correct": correct}
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
             n += 1
@@ -114,10 +127,25 @@ def build_csqaq() -> dict:
 def main() -> int:
     r1 = build_astock()
     r2 = build_csqaq()
+    # v2（2026-11-29 · DSH 审计修正）：时间切分——按日期序 80/20，杜绝随机切分的同窗泄漏
+    import hashlib as _hl
+    for path_key, r in (("rm_dataset_astock.jsonl", r1), ("rm_dataset_csqaq.jsonl", r2)):
+        if not r.get("ok"):
+            continue
+        p = OUT_DIR / path_key
+        rows = [json.loads(l) for l in io.open(p, encoding="utf-8") if l.strip()]
+        rows.sort(key=lambda x: x["date"])
+        cut = int(len(rows) * 0.8)
+        for i, row in enumerate(rows):
+            row["split"] = "train" if i < cut else "eval"
+        with io.open(p, "w", encoding="utf-8") as f:
+            for row in rows:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        digest = _hl.md5(io.open(p, "rb").read()).hexdigest()[:16]
+        print(f"{path_key}: {len(rows)} 行（train {cut} / eval {len(rows)-cut}）sha256[:16]={digest}")
     for name, r in (("astock", r1), ("csqaq", r2)):
         if r.get("ok"):
-            print(f"{name}: {r['rows']} 行 → {r['out']}")
-            print(f"  标签分布: {r['counts']} ｜ 有效独立样本估计 ≈ {r['n_effective_est']}（窗重叠 L6 折扣）")
+            print(f"{name}: {r['rows']} 行 → 标签分布: {r['counts']} ｜ 有效独立样本估计 ≈ {r['n_effective_est']}（窗重叠 L6 折扣）")
         else:
             print(f"{name}: 失败")
     return 0
