@@ -191,5 +191,65 @@ class S12S13Test(unittest.TestCase):
         self.assertEqual(rows[0][0], "绿")
 
 
+class S14Test(unittest.TestCase):
+    """S14 推送新鲜度: 存在性绿/缺失自愈一次/同日重复红/dry-run/时段外绿。"""
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.pro = Path(self.td.name) / "pro"
+        self.pro.mkdir()
+        self.mark = Path(self.td.name) / "s14-marker.txt"
+        self.heals = []
+        self._orig = W.subprocess.run
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def _check(self, today, now_h, trigger=True):
+        return W.check_push_freshness(today=today, now_h=now_h, trigger=trigger,
+                                      pro_dir=str(self.pro), mark_path=str(self.mark),
+                                      train_dir=r"C:\Users\14676\.zcode\workspace\default\ai-skills\training",
+                                      codex_dir=r"C:\Users\14676\Documents\Codex",
+                                      runner=lambda cmd: self.heals.append(cmd))
+
+    def test_morning_exists_green(self):
+        today = date(2026, 11, 30)
+        (self.pro / f"{today.isoformat()}-晨报.md").write_text("晨报", encoding="utf-8")
+        rows = self._check(today, 10)
+        self.assertEqual(rows[0][0], "绿")
+        self.assertEqual(self.heals, [])
+
+    def test_morning_missing_selfheal_once(self):
+        today = date(2026, 11, 30)
+        rows = self._check(today, 10)
+        self.assertEqual(rows[0][0], "黄")
+        self.assertIn("已触发", rows[0][2])
+        self.assertEqual(len(self.heals), 1)
+        self.assertEqual(self.mark.read_text(encoding="utf-8"), today.isoformat())
+        rows2 = self._check(today, 11)
+        self.assertEqual(rows2[0][0], "红")  # 同日自愈已用,仍缺
+        self.assertEqual(len(self.heals), 1)
+
+    def test_off_hours_green(self):
+        rows = self._check(date(2026, 11, 30), 7)
+        self.assertEqual(rows[0][0], "绿")
+        self.assertIn("无应达推送", rows[0][2])
+
+    def test_dry_run_no_heal(self):
+        rows = self._check(date(2026, 11, 30), 10, trigger=False)
+        self.assertEqual(rows[0][0], "黄")
+        self.assertEqual(self.heals, [])
+        self.assertFalse(self.mark.exists())
+
+    def test_monday_weekly_check(self):
+        """周一 13:00 → 晨报+治理周报双检。"""
+        monday = date(2026, 11, 30)  # 2026-11-30 是周一
+        self.assertEqual(monday.weekday(), 0)
+        rows = self._check(monday, 13, trigger=False)
+        names = [r[2] for r in rows]
+        self.assertTrue(any("晨报" in n for n in names))
+        self.assertTrue(any("治理周报" in n for n in names))
+
+
 if __name__ == "__main__":
     unittest.main()
