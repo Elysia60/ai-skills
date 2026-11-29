@@ -141,17 +141,26 @@ def cmd_check(store: Path, events: Path, daily_dir: Path = DAILY_DIR) -> dict:
     return {"auto_broken": auto_broken, "event_fired": event_fired}
 
 
-def cmd_fulfill(iid: str, store: Path, events: Path) -> int:
+def cmd_fulfill(iid: str, store: Path, events: Path, late_note: str = "") -> int:
+    """兑现：pending 直接兑现；broken 允许“事后补记”（late）——账实分离修正。"""
     items = _load(store)
     for it in items:
-        if it["id"] == iid and it["status"] == "pending":
-            it["status"] = "fulfilled"
-            it["fulfilled_at"] = _now()
-            _save(items, store)
-            _log_event(iid, "fulfilled", events)
-            print(f"✓ {iid} 已兑现")
-            return 0
-    print(f"{iid} 不存在或已处理")
+        if it["id"] != iid:
+            continue
+        if it["status"] == "fulfilled":
+            print(f"{iid} 已兑现，无需重复")
+            return 1
+        late = it["status"] == "broken"
+        it["status"] = "fulfilled"
+        it["fulfilled_at"] = _now()
+        if late:
+            it["late_fulfilled"] = True
+            it["late_note"] = late_note or "事后补记：超期后证据补交"
+        _save(items, store)
+        _log_event(iid, "fulfilled-late" if late else "fulfilled", events)
+        print(f"{'✓' if not late else '△'} {iid} 已兑现" + ("（事后补记）" if late else ""))
+        return 0
+    print(f"{iid} 不存在")
     return 1
 
 
