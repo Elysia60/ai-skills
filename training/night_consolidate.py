@@ -20,6 +20,7 @@
 import io
 import json
 import re
+import subprocess
 import sys
 import time
 import urllib.request
@@ -179,9 +180,21 @@ def main(argv: list | None = None) -> int:
                                 json.loads(CORPUS.read_text(encoding="utf-8")))
             if evo_rep.get("ok") and evo_rep["n_contradictions"]:
                 ME.push_alert(d, evo_rep)
-    except Exception as e:  # noqa: BLE001 — fail-open,但必须留痕(静默跳过=collect-daily 事故同款病)
+    except Exception as e:  # noqa: BLE001
         print(f"记忆演化检查异常跳过: {type(e).__name__}: {e}")
         evo_rep = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    # ⑦ 情绪状态日衰减（2026-11-29 · 强化方案v3：dsh 的 touch 钩子恢复前的桥——
+    #    每日 decay 让 PAD 按半衰期向基线诚实移动，不再 39 天冻结）
+    decay_note = "检查未执行"
+    try:
+        r = subprocess.run([sys.executable,
+                            r"C:\Users\14676\Documents\Codex\affect.py", "decay"],
+                           capture_output=True, timeout=30,
+                           encoding="utf-8", errors="replace")
+        out = (r.stdout or "").strip().splitlines()
+        decay_note = (out[0] if out else f"rc={r.returncode}")
+    except Exception as e:  # noqa: BLE001 — fail-open,不影响①-⑥成果
+        decay_note = f"跳过（{type(e).__name__}）"
     # daily 一行（幂等标记即本行）
     total = sum(1 for _ in io.open(QUEUE, encoding="utf-8")) if QUEUE.exists() else 0
     with io.open(f, "a", encoding="utf-8", newline="\n") as df:
@@ -198,6 +211,7 @@ def main(argv: list | None = None) -> int:
                          f"新话题={evo_rep['n_new_topics']}\n")
             else:
                 df.write(f"[记忆演化] 跳过（{evo_rep.get('error', '嵌入不可用')}）\n")
+        df.write(f"[情绪衰减] {decay_note}\n")
     print(f"巩固完成：抽取 {n} 行入队列（累计 {total}）")
     if evo_rep and evo_rep.get("ok"):
         print(f"记忆演化: 矛盾={evo_rep['n_contradictions']} "

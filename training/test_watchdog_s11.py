@@ -8,6 +8,7 @@ import json
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
@@ -110,6 +111,83 @@ class S11Test(unittest.TestCase):
         rows = W.check_signal_freshness(db_path=self.db, cache_path=str(self.cache),
                                         marker_path=str(self.mark),
                                         today=date(2026, 11, 28), trigger=False)
+        self.assertEqual(rows[0][0], "绿")
+
+
+class S12S13Test(unittest.TestCase):
+    """S12 情绪状态(自愈=decay) + S13 陪护时间线(只告警不代修) — 依赖全注入。"""
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.state = Path(self.td.name) / "情绪状态.json"
+        self.timeline = Path(self.td.name) / "时间线.txt"
+        self.mark_dir = Path(self.td.name)
+        self.decays = []
+        self._orig_run = W.subprocess.run
+
+        def fake_run(cmd, **kw):
+            self.decays.append(cmd)
+            class R:
+                returncode = 0
+            return R()
+        W.subprocess.run = fake_run
+        self._write(self.state, "state")
+        self._write(self.timeline, "timeline")
+        self.today = date(2026, 11, 29)
+
+    def tearDown(self):
+        W.subprocess.run = self._orig_run
+        self.td.cleanup()
+
+    def _write(self, p, text, age_h=0.0):
+        p.write_text(text, encoding="utf-8")
+        if age_h:
+            old = time.time() - age_h * 3600
+            import os
+            os.utime(p, (old, old))
+
+    def _s12(self, trigger=True):
+        return None  # 已由 W._stale_rows 直测取代(保留占位避免误用)
+
+    def test_s12_fresh_green(self):
+        rows = W._stale_rows(str(self.state), "S12 情绪状态", 48)
+        self.assertEqual(rows[0][0], "绿")
+
+    def test_s12_stale_yellow_with_selfheal_once(self):
+        """陈旧 72h → 黄 + decay 被调一次 + 标记落盘;同日重复 → 不再调。"""
+        self._write(self.state, "state", age_h=72)
+        rows = W._stale_rows(str(self.state), "S12 情绪状态", 48,
+                             selfheal=lambda: self.decays.append("decay"),
+                             today=self.today, marker_dir=str(self.mark_dir))
+        self.assertEqual(rows[0][0], "黄")
+        self.assertIn("已触发当日自愈", rows[0][2])
+        self.assertEqual(self.decays, ["decay"])
+        rows2 = W._stale_rows(str(self.state), "S12 情绪状态", 48,
+                              selfheal=lambda: self.decays.append("decay"),
+                              today=self.today, marker_dir=str(self.mark_dir))
+        self.assertIn("当日自愈已触发过", rows2[0][2])
+        self.assertEqual(self.decays, ["decay"])  # 不重复
+
+    def test_s12_missing_file_yellow(self):
+        self.state.unlink()
+        rows = W._stale_rows(str(self.state), "S12 情绪状态", 48)
+        self.assertEqual(rows[0][0], "黄")
+        self.assertIn("不存在", rows[0][2])
+
+    def test_s13_timeline_stale_red_no_fake_heal(self):
+        """时间线断链 → 红(安全级),且没有自愈动作(她域不代修)。"""
+        self._write(self.timeline, "t", age_h=120)  # >96h
+        rows = W._stale_rows(str(self.timeline), "S13 陪护时间线", 48, red_h=96)
+        self.assertEqual(rows[0][0], "红")
+        self.assertIn("安全级", rows[0][2])
+
+    def test_s13_timeline_warning_band(self):
+        self._write(self.timeline, "t", age_h=60)  # 48-96h 之间
+        rows = W._stale_rows(str(self.timeline), "S13 陪护时间线", 48, red_h=96)
+        self.assertEqual(rows[0][0], "黄")
+
+    def test_s13_timeline_fresh_green(self):
+        rows = W._stale_rows(str(self.timeline), "S13 陪护时间线", 48, red_h=96)
         self.assertEqual(rows[0][0], "绿")
 
 
