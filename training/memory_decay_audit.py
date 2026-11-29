@@ -36,8 +36,9 @@ def file_age_days(p):
 
 def scan_freshness(stale_days):
     """扫描 memories/ 下的 .md 文件，报告超过 stale_days 未更新的。"""
-    results = {"fresh": [], "stale": [], "ancient": []}
+    results = {"fresh": [], "stale": [], "ancient": [], "archive": []}
     skip_dirs = {"_conflict_bak", "node_modules", ".git", "__pycache__", "pending-skills"}
+    seen_global = set()   # 2026-11-30：两轨同文件只算一次（此前重复计数）
     for root in (OLD_MEM, NEW_MEM):
         if not root.exists():
             continue
@@ -52,6 +53,18 @@ def scan_freshness(stale_days):
                 try:
                     age = file_age_days(fp)
                 except OSError:
+                    continue
+                # 2026-11-30 DSH 裁决：记忆卡(mem-YYYYMMDD-NNN)只追加不改写——
+                # mtime 老化是设计属性，不计陈旧；超出阈值的归"存档卡(豁免)"。
+                rel = str(fp.relative_to(root))
+                if rel in seen_global:
+                    continue
+                seen_global.add(rel)
+                # 历史记录类（daily/session-summaries/记忆卡）只追加不改写：mtime 老化是设计属性
+                hist = (rel.replace("\\", "/").startswith(("daily/", "session-summaries/"))
+                        or (fn.startswith("mem-") and len(fn) > 12 and fn[4:12].isdigit()))
+                if hist and age > stale_days:
+                    results["archive"].append((rel, age))
                     continue
                 if age > stale_days * 3:
                     results["ancient"].append((str(fp.relative_to(root)), age))
@@ -88,6 +101,7 @@ def main():
     fr = scan_freshness(stale_days)
     print(f"\n① 新鲜度（阈值 {stale_days} 天）")
     print(f"  新鲜: {len(fr['fresh'])} ｜ 偏旧: {len(fr['stale'])} ｜ 陈旧: {len(fr['ancient'])}")
+    print(f"  存档卡(只追加不改写，豁免): {len(fr['archive'])}（2026-11-30 DSH 裁决）")
     if fr["stale"]:
         print("  偏旧文件:")
         for name, age in sorted(fr["stale"], key=lambda x: -x[1])[:8]:
