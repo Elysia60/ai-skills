@@ -150,7 +150,28 @@ class ThreadedHTTPServer(HTTPServer):
     daemon_threads = True
 
 
+def _redirect_stdio():
+    """长驻进程把 fd1/fd2 重定向到自己的日志文件。
+
+    背景（2026-12-01 DSH）：sidecar 由 guardian 的 `>> sidecar-guardian.log` 启动时，
+    会一直持有那个日志文件句柄；guardian 每 30 分钟再跑时打不开同一文件 → cmd 退出码 1
+    （LastResult=1 假故障）。dup2 到独立日志后，guardian 的日志句柄即可释放。
+    """
+    import os as _os
+    log_path = r"C:\Users\14676\.dsh\sidecar-server.log"
+    try:
+        _os.makedirs(_os.path.dirname(log_path), exist_ok=True)
+        f = _os.open(log_path, _os.O_WRONLY | _os.O_CREAT | _os.O_APPEND, 0o644)
+        _os.dup2(f, 1)
+        _os.dup2(f, 2)
+        if f > 2:
+            _os.close(f)
+    except OSError:
+        pass
+
+
 def serve():
+    _redirect_stdio()
     server = ThreadedHTTPServer(("127.0.0.1", PORT), SidecarHandler)
     print(f"sidecar 运行中 → http://127.0.0.1:{PORT}")
     print(f"端点: /health /style /stats | POST /advance /validate")
@@ -173,11 +194,30 @@ def serve_guarded():
         print(f"sidecar 已在运行（端口 {PORT} 可连通），守护任务静默退出")
         return 0
     except OSError:
-        serve()
+        # 2026-12-01 DSH：不再阻塞 serve()——否则 guardian 的长驻子进程会一直持有
+        # 调用方 cmd 重定向的日志文件句柄，导致下一轮 guardian 打不开日志 → 退出码 1
+        # （LastResult=1 假故障）。改为脱离父进程的守护子进程（--serve 模式）。
+        import subprocess as _sp
+        DETACHED = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        log = r"C:\Users\14676\.dsh\sidecar-server.log"
+        try:
+            import os as _os
+            _os.makedirs(_os.path.dirname(log), exist_ok=True)
+            f = open(log, "ab")
+        except OSError:
+            f = _sp.DEVNULL
+        child = _sp.Popen([sys.executable, str(Path(__file__).resolve()), "--serve"],
+                          stdin=_sp.DEVNULL, stdout=f, stderr=f,
+                          creationflags=DETACHED, close_fds=True)
+        print(f"sidecar 已拉起守护子进程 PID={child.pid}（脱离父进程）")
         return 0
 
 
 if __name__ == "__main__":
-    if "--guarded" in sys.argv:
+    if "--serve" in sys.argv:
+        _redirect_stdio()
+        serve()
+    elif "--guarded" in sys.argv:
         sys.exit(serve_guarded())
-    serve()
+    else:
+        serve()
