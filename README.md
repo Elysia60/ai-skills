@@ -1,5 +1,8 @@
 # AI Skills
 
+> Maintainer / 作者：**Elysia60**（[@Elysia60](https://github.com/Elysia60)）
+
+
 12 个单一职责的 agent skill,按三个能力域组织:能力域(用 AI 的内功)、交付域(从需求到上线的流程)、工程域(安全与多 Agent 基础设施)。
 
 ## 💡 理念 — 为什么这样分域
