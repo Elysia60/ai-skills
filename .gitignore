@@ -4,3 +4,7 @@
 __pycache__/
 *.pyc
 training/out/sidecar_emotion_state.json
+
+# RM 数据集与 CPCV 分裂产物不入库（2026-12-31 ZCode）：builder/rm_cpcv_splits.py 在库，产物可一键重建；大文件不入库纪律
+training/rm_cpcv/
+training/rm_dataset_*.jsonl

@@ -1,0 +1,2 @@
+{"ts": "2026-11-29T21:49:55", "name": "astock_rm_v2", "config_hash": "", "result": "2887 rows, leakage fixed, time-split", "notes": "v2 DSH审计修正后首登记"}
+{"ts": "2026-11-29T21:49:55", "name": "csqaq_rm_v2", "config_hash": "", "result": "2107 rows, dedup+time-split", "notes": "去重36行后"}
