@@ -20,7 +20,13 @@ import time
 from datetime import date, timedelta
 from pathlib import Path
 
-sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+for _st in (sys.stdout, sys.stderr):
+    # pythonw 下两者为 None：计划任务(无窗口)启动时原写法在此直接 AttributeError 退出 rc=1（2026-12-31 实跑实测）
+    if _st is not None:
+        try:
+            _st.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            pass
 
 ASTOCK = Path(r"C:\Users\14676\Documents\02-项目开发\股市量化\astock-monitor")
 CSQAQ = Path(r"C:\Users\14676\Documents\02-项目开发\CS2皮肤追踪\csqaq-monitor")
@@ -85,14 +91,23 @@ def _metric_decay() -> str:
 
 
 def _metric_defense() -> str:
+    # 事件带 channel 字段(selftest / dsh_answer / dual_voice ...)：自测流量与答案链命中分开计，不混成一个数(2026-12-31 ZCode)
     try:
-        lines = REDACT_EVENTS.read_text(encoding="utf-8").splitlines()
         cutoff = time.strftime("%Y-%m-%d", time.localtime(time.time() - WEEK_DAYS * 86400))
-        week = sum(1 for l in lines
-                   if (m := re.search(r'"ts":\s*"(\d{4}-\d{2}-\d{2})', l))
-                   and m.group(1) >= cutoff)
+        total = week = real = 0
+        for l in REDACT_EVENTS.read_text(encoding="utf-8").splitlines():
+            total += 1
+            try:
+                d = json.loads(l)
+            except json.JSONDecodeError:  # 末行可能正在被追加
+                continue
+            if str(d.get("ts", ""))[:10] >= cutoff:
+                week += 1
+                if d.get("channel") != "selftest":
+                    real += 1
         evo = len(list(PROACTIVE.glob("*-记忆演化.md")))
-        return f"红线闸事件 {len(lines)} 条(本周 {week}) · 记忆演化警报 {evo} 份"
+        return (f"红线闸事件 {total} 条(本周 {week}：自测 {week - real} / 答案链 {real})"
+                f" · 记忆演化警报 {evo} 份")
     except OSError:
         return "待接(事件文件不可读)"
 
