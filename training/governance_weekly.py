@@ -2,12 +2,13 @@
 """governance_weekly.py — 机器治理周报(2026-11-29 · 强化方案v3-P1⑤)
 
 外部依据(11月全景): "agent 治理是落地瓶颈"——本机有全部原料,缺一张自动汇总的脸。
-五指标(判定写死: 无法自动取数的项标"待接",不造假):
+五指标+1(判定写死: 无法自动取数的项标"待接",不造假):
   ① 测试覆盖(三仓实跑计数)
   ② 结论注册表条数(解析 METHODS.md)
   ③ 看门狗状态(最近 rc + 本周红黄告警文件数)
   ④ [S7] 衰减熔断读数(results/decay_tripwire.json 最新 verdict)
-  ⑤ 防线事件(红线闸事件总数+本周;记忆演化警报数)
+  ⑤ 防线事件(红线闸事件总数+本周, 自测/答案链分开)
+  ⑥ 任务产出契约哨兵(红/黄/未登记, 2027-01-01 增)
 用法: python governance_weekly.py            # 生成周报推主动消息
       python governance_weekly.py --stdout  # 只打印
 调度: 每周一 09:00(schtasks governance-weekly)
@@ -106,10 +107,24 @@ def _metric_defense() -> str:
                 if d.get("channel") != "selftest":
                     real += 1
         evo = len(list(PROACTIVE.glob("*-记忆演化.md")))
-        return (f"红线闸事件 {total} 条(本周 {week}：自测 {week - real} / 答案链 {real})"
+        return (f"红线闸事件 {total} 条(本周 {week}：自测 {week - real} / 非自测 {real}，含夜间探针)"
                 f" · 记忆演化警报 {evo} 份")
     except OSError:
         return "待接(事件文件不可读)"
+
+
+def _metric_sentinel() -> str:
+    """⑥ 任务产出契约哨兵（bin/task_sentinel.py，2027-01-01）：红/黄/未登记数；心跳陈旧写明。"""
+    f = Path.home() / "ai-kb" / "logs" / "task-sentinel-state.json"
+    if not f.exists():
+        return "待接(哨兵未运行)"
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+        age_min = int((time.time() - f.stat().st_mtime) / 60)
+        return (f"红 {len(d.get('red', []))} / 黄 {len(d.get('yellow', []))} / "
+                f"未登记 {len(d.get('uncovered', []))}（心跳 {age_min} 分钟前）")
+    except (json.JSONDecodeError, OSError):
+        return "待接(状态文件损坏)"
 
 
 def build() -> str:
@@ -117,7 +132,7 @@ def build() -> str:
     week_ago = today - timedelta(days=WEEK_DAYS)
     rows = [("① 测试覆盖", _metric_tests()), ("② 结论注册表", _metric_registry()),
             ("③ 看门狗", _metric_watchdog()), ("④ [S7] 衰减熔断", _metric_decay()),
-            ("⑤ 防线事件", _metric_defense())]
+            ("⑤ 防线事件", _metric_defense()), ("⑥ 契约哨兵", _metric_sentinel())]
     out = [f"🏛 机器治理周报 {week_ago} → {today}", ""]
     for k, v in rows:
         out.append(f"- **{k}**: {v}")
